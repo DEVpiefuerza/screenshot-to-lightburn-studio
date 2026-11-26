@@ -28,3 +28,6 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Project rules
+- Tracing/export logic lives in src/lib/vectorize.ts and runs fully in the browser; import `@cadit-app/potrace-ts` and `dxf-writer` dynamically only, because their ESM breaks SSR.
