@@ -1,20 +1,20 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Download, Loader2, Upload, AlertTriangle, ImageIcon } from "lucide-react";
-import { downloadText, makeSampleFloorPlan, toDxf, vectorize, type VectorResult } from "@/lib/vectorize";
+import { downloadText, makeSampleFloorPlan, toDxf, vectorize, type LineColor, type VectorResult } from "@/lib/vectorize";
 
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
       { title: "Screenshot to Lightburn — laser-ready vectors" },
-      { name: "description", content: "Upload a black-and-white floor plan screenshot and download a clean SVG or DXF for LightBurn. Runs in your browser." },
+      { name: "description", content: "Upload a black-and-white floor plan screenshot and download a clean, single-line SVG or DXF for LightBurn. Runs in your browser." },
       { property: "og:title", content: "Screenshot to Lightburn" },
-      { property: "og:description", content: "Convert floor-plan screenshots into laser-ready SVG and DXF files, entirely in your browser." },
+      { property: "og:description", content: "Convert floor-plan screenshots into single-line, laser-ready SVG and DXF files, entirely in your browser." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
@@ -43,7 +43,7 @@ function Index() {
   const [name, setName] = useState("drawing");
   const [auto, setAuto] = useState(true);
   const [threshold, setThreshold] = useState(128);
-  const [invert, setInvert] = useState<"auto" | "on" | "off">("auto");
+  const [lineColor, setLineColor] = useState<LineColor>("auto");
   const [turdsize, setTurdsize] = useState(2);
   const [opt, setOpt] = useState(0.2);
   const [busy, setBusy] = useState(false);
@@ -68,16 +68,18 @@ function Index() {
     await new Promise((r) => setTimeout(r, 30));
     try {
       const data = await loadImageData(src);
-      const r = await vectorize(data, { autoThreshold: auto, threshold, invert, turdsize, opttolerance: opt });
-      if (r.polylines.length === 0) throw new Error("Nothing was traced. Try a different threshold or toggle invert.");
+      const r = await vectorize(data, { autoThreshold: auto, threshold, lineColor, turdsize, opttolerance: opt });
+      if (r.polylines.length === 0) throw new Error("Nothing was traced. Try a different threshold or line color.");
       setResult(r);
       if (auto) setThreshold(r.usedThreshold);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e)); setResult(null);
     } finally { setBusy(false); }
-  }, [src, auto, threshold, invert, turdsize, opt]);
+  }, [src, auto, threshold, lineColor, turdsize, opt]);
 
-  const previewSvg = result?.svg.replace(/width="[^"]+mm" height="[^"]+mm"/, 'width="100%" height="100%"').replace('stroke-width="0.04"', 'stroke-width="1"');
+  const previewSvg = result?.svg
+    .replace(/width="[^"]+mm" height="[^"]+mm"/, 'width="100%" height="100%"')
+    .replaceAll('stroke-width="0.1"', 'stroke-width="1"');
 
   return (
     <div className="min-h-screen">
@@ -86,7 +88,7 @@ function Index() {
           <h1 className="font-mono text-lg font-semibold tracking-tight">
             Screenshot<span className="text-primary"> → </span>Lightburn
           </h1>
-          <p className="hidden font-mono text-xs text-muted-foreground sm:block">raster → potrace → svg / dxf · runs locally</p>
+          <p className="hidden font-mono text-xs text-muted-foreground sm:block">single-line svg / dxf · runs locally</p>
         </div>
       </header>
 
@@ -115,25 +117,29 @@ function Index() {
           </Button>
 
           <div className="space-y-5 rounded-md border border-border bg-card p-4">
-            <Control label="Threshold" value={auto ? `auto (${threshold})` : String(threshold)}>
+            <Control label="Line detection threshold" value={auto ? `auto (${threshold})` : String(threshold)}>
               <Slider min={0} max={255} step={1} value={[threshold]} disabled={auto} onValueChange={(v) => setThreshold(v[0] ?? 128)} />
               <div className="flex items-center gap-2">
                 <Checkbox id="auto" checked={auto} onCheckedChange={(c) => setAuto(c === true)} />
-                <Label htmlFor="auto" className="text-xs">Auto (Otsu)</Label>
+                <Label htmlFor="auto" className="text-xs">Auto (recommended)</Label>
               </div>
             </Control>
-            <Control label="Invert" value={result && invert === "auto" ? (result.inverted ? "detected: yes" : "detected: no") : invert}>
-              <ToggleGroup type="single" variant="outline" size="sm" value={invert} onValueChange={(v) => v && setInvert(v as typeof invert)} className="w-full">
-                <ToggleGroupItem value="auto" className="flex-1 font-mono text-xs">Auto</ToggleGroupItem>
-                <ToggleGroupItem value="on" className="flex-1 font-mono text-xs">Force on</ToggleGroupItem>
-                <ToggleGroupItem value="off" className="flex-1 font-mono text-xs">Force off</ToggleGroupItem>
+            <Control
+              label="Line color"
+              value={result && lineColor === "auto" ? (result.inverted ? "detected: light on dark" : "detected: dark on light") : undefined}
+            >
+              <ToggleGroup type="single" variant="outline" size="sm" value={lineColor} onValueChange={(v) => v && setLineColor(v as LineColor)} className="w-full">
+                <ToggleGroupItem value="auto" className="flex-1 font-mono text-xs">Auto-detect</ToggleGroupItem>
+                <ToggleGroupItem value="dark" className="flex-1 font-mono text-xs">Dark lines</ToggleGroupItem>
+                <ToggleGroupItem value="light" className="flex-1 font-mono text-xs">Light lines</ToggleGroupItem>
               </ToggleGroup>
+              <p className="text-xs text-muted-foreground">Dark lines on light, or light lines on dark.</p>
             </Control>
-            <Control label="Turdsize (speckles)" value={String(turdsize)}>
-              <Slider min={0} max={100} step={1} value={[turdsize]} onValueChange={(v) => setTurdsize(v[0] ?? 2)} />
+            <Control label="Remove specks" value={String(turdsize)} helper="Ignores tiny dots and noise smaller than this size.">
+              <Slider min={0} max={20} step={1} value={[turdsize]} onValueChange={(v) => setTurdsize(v[0] ?? 2)} />
             </Control>
-            <Control label="Opttolerance (simplify)" value={opt.toFixed(2)}>
-              <Slider min={0} max={2} step={0.05} value={[opt]} onValueChange={(v) => setOpt(v[0] ?? 0.2)} />
+            <Control label="Simplify curves" value={opt.toFixed(2)} helper="Higher = smoother, fewer points. Lower = more faithful to the source.">
+              <Slider min={0} max={3} step={0.05} value={[opt]} onValueChange={(v) => setOpt(v[0] ?? 0.2)} />
             </Control>
           </div>
 
@@ -163,8 +169,8 @@ function Index() {
               <Download /> Download DXF
             </Button>
             {result && (
-              <p className="font-mono text-xs text-muted-foreground">
-                {result.polylines.length} paths · {result.nodeCount.toLocaleString()} nodes · {(result.width * 0.2645833).toFixed(1)}×{(result.height * 0.2645833).toFixed(1)} mm{result.simplified ? " · simplified" : ""}
+              <p className="font-mono text-xs text-muted-foreground" data-testid="vector-summary">
+                {result.polylines.length} paths · {result.nodeCount.toLocaleString()} nodes · {(result.width * 0.2645833).toFixed(1)}×{(result.height * 0.2645833).toFixed(1)} mm · {result.duplicatesRemoved} duplicate segments removed
               </p>
             )}
           </div>
@@ -174,19 +180,20 @@ function Index() {
   );
 }
 
-function Control({ label, value, children }: { label: string; value: string; children: React.ReactNode }) {
+function Control({ label, value, helper, children }: { label: string; value?: string; helper?: string; children: ReactNode }) {
   return (
     <div className="space-y-2">
-      <div className="flex justify-between font-mono text-xs">
+      <div className="flex justify-between gap-3 font-mono text-xs">
         <span className="font-medium">{label}</span>
-        <span className="text-muted-foreground">{value}</span>
+        {value && <span className="text-right text-muted-foreground">{value}</span>}
       </div>
       {children}
+      {helper && <p className="text-xs text-muted-foreground">{helper}</p>}
     </div>
   );
 }
 
-function Notice({ tone, children }: { tone: "warn" | "error"; children: React.ReactNode }) {
+function Notice({ tone, children }: { tone: "warn" | "error"; children: ReactNode }) {
   return (
     <div className={`flex gap-2 rounded-md px-3 py-2 text-sm ${tone === "warn" ? "bg-warning text-warning-foreground" : "bg-destructive text-destructive-foreground"}`}>
       <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> <span>{children}</span>

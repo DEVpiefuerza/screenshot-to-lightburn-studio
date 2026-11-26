@@ -1,11 +1,11 @@
-
 export type Pt = [number, number];
 export type Polyline = { points: Pt[]; closed: boolean };
+export type LineColor = "auto" | "dark" | "light";
 
 export interface VectorOptions {
   autoThreshold: boolean;
   threshold: number;
-  invert: "auto" | "on" | "off";
+  lineColor: LineColor;
   turdsize: number;
   opttolerance: number;
 }
@@ -18,7 +18,7 @@ export interface VectorResult {
   nodeCount: number;
   usedThreshold: number;
   inverted: boolean;
-  duplicates: number;
+  duplicatesRemoved: number;
   simplified: boolean;
   warnings: string[];
 }
@@ -91,112 +91,308 @@ export function douglasPeucker(pts: Pt[], eps: number): Pt[] {
   return pts.filter((_, i) => keep[i]);
 }
 
-function cubic(p0: Pt, p1: Pt, p2: Pt, p3: Pt, t: number): Pt {
-  const u = 1 - t;
-  return [
-    u * u * u * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t * t * t * p3[0],
-    u * u * u * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t * t * t * p3[1],
-  ];
+/** Remove connected foreground components smaller than minSize. */
+export function removeSpecks(input: Uint8Array, width: number, height: number, minSize: number): Uint8Array {
+  const pixels = input.slice();
+  if (minSize <= 1) return pixels;
+  const visited = new Uint8Array(pixels.length);
+  for (let start = 0; start < pixels.length; start++) {
+    if (!pixels[start] || visited[start]) continue;
+    const stack = [start];
+    const component: number[] = [];
+    visited[start] = 1;
+    while (stack.length) {
+      const index = stack.pop()!;
+      component.push(index);
+      const x = index % width, y = Math.floor(index / width);
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (!dx && !dy) continue;
+          const nx = x + dx, ny = y + dy;
+          if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+          const next = ny * width + nx;
+          if (pixels[next] && !visited[next]) {
+            visited[next] = 1;
+            stack.push(next);
+          }
+        }
+      }
+    }
+    if (component.length < minSize) {
+      for (const index of component) pixels[index] = 0;
+    }
+  }
+  return pixels;
+}
+
+/** Zhang–Suen thinning: reduces every foreground region to a one-pixel centerline. */
+export function zhangSuenThinning(input: Uint8Array, width: number, height: number): Uint8Array {
+  const pixels = input.slice();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (let step = 0; step < 2; step++) {
+      const remove: number[] = [];
+      for (let y = 1; y < height - 1; y++) {
+        for (let x = 1; x < width - 1; x++) {
+          const i = y * width + x;
+          if (!pixels[i]) continue;
+          const p2 = pixels[i - width]!;
+          const p3 = pixels[i - width + 1]!;
+          const p4 = pixels[i + 1]!;
+          const p5 = pixels[i + width + 1]!;
+          const p6 = pixels[i + width]!;
+          const p7 = pixels[i + width - 1]!;
+          const p8 = pixels[i - 1]!;
+          const p9 = pixels[i - width - 1]!;
+          const sequence = [p2, p3, p4, p5, p6, p7, p8, p9, p2];
+          let transitions = 0;
+          for (let n = 0; n < 8; n++) {
+            if (sequence[n] === 0 && sequence[n + 1] === 1) transitions++;
+          }
+          const neighbors = p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9;
+          if (neighbors < 2 || neighbors > 6 || transitions !== 1) continue;
+          if (step === 0) {
+            if (p2 * p4 * p6 !== 0 || p4 * p6 * p8 !== 0) continue;
+          } else if (p2 * p4 * p8 !== 0 || p2 * p6 * p8 !== 0) continue;
+          remove.push(i);
+        }
+      }
+      if (remove.length) {
+        changed = true;
+        for (const index of remove) pixels[index] = 0;
+      }
+    }
+  }
+  return pixels;
+}
+
+function skeletonNeighbors(index: number, pixels: Uint8Array, width: number, height: number): number[] {
+  const x = index % width, y = Math.floor(index / width);
+  const neighbors: number[] = [];
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      if (!dx && !dy) continue;
+      const nx = x + dx, ny = y + dy;
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+      const next = ny * width + nx;
+      if (!pixels[next]) continue;
+      // At a staircase corner, prefer the two orthogonal edges over a diagonal shortcut.
+      if (dx && dy && (pixels[y * width + nx] || pixels[ny * width + x])) continue;
+      neighbors.push(next);
+    }
+  }
+  return neighbors;
+}
+
+/** Trace the skeleton graph itself, avoiding Potrace's inner/outer contour outlines. */
+export function skeletonToPolylines(pixels: Uint8Array, width: number, height: number): Polyline[] {
+  const total = width * height;
+  const neighborCache = new Map<number, number[]>();
+  const neighborsOf = (index: number) => {
+    const cached = neighborCache.get(index);
+    if (cached) return cached;
+    const neighbors = skeletonNeighbors(index, pixels, width, height);
+    neighborCache.set(index, neighbors);
+    return neighbors;
+  };
+  const visited = new Set<number>();
+  const edgeKey = (a: number, b: number) => a * total + b;
+  const markEdge = (a: number, b: number) => {
+    visited.add(edgeKey(a, b));
+    visited.add(edgeKey(b, a));
+  };
+  const point = (index: number): Pt => [index % width + 0.5, Math.floor(index / width) + 0.5];
+
+  const trace = (start: number, next: number): Polyline => {
+    const points = [point(start), point(next)];
+    markEdge(start, next);
+    let previous = start, current = next;
+    while (neighborsOf(current).length === 2) {
+      const neighbors = neighborsOf(current);
+      const following = neighbors[0] === previous ? neighbors[1] : neighbors[0];
+      if (following === undefined || visited.has(edgeKey(current, following))) break;
+      markEdge(current, following);
+      points.push(point(following));
+      previous = current;
+      current = following;
+    }
+    return { points, closed: current === start };
+  };
+
+  const polylines: Polyline[] = [];
+  // First trace branches and open strokes between endpoints/junctions.
+  for (let index = 0; index < total; index++) {
+    if (!pixels[index] || neighborsOf(index).length === 2) continue;
+    for (const next of neighborsOf(index)) {
+      if (!visited.has(edgeKey(index, next))) polylines.push(trace(index, next));
+    }
+  }
+  // Any edges left over belong to closed loops with no endpoint or junction.
+  for (let index = 0; index < total; index++) {
+    if (!pixels[index]) continue;
+    for (const next of neighborsOf(index)) {
+      if (!visited.has(edgeKey(index, next))) polylines.push(trace(index, next));
+    }
+  }
+  return polylines.filter((path) => path.points.length > 1);
+}
+
+function segmentKey(a: Pt, b: Pt): string {
+  const pointKey = (p: Pt) => `${Math.round(p[0] * 2)},${Math.round(p[1] * 2)}`;
+  const ka = pointKey(a), kb = pointKey(b);
+  return ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+}
+
+/** Remove repeated segments, splitting a path when necessary to keep geometry connected. */
+export function deduplicateSegments(polys: Polyline[]): { polylines: Polyline[]; removed: number } {
+  const seen = new Set<string>();
+  const output: Polyline[] = [];
+  let removed = 0;
+  for (const path of polys) {
+    const points = path.closed ? [...path.points, path.points[0]!] : path.points;
+    let duplicateInPath = false;
+    let run: Pt[] = [];
+    const flush = () => {
+      if (run.length > 1) output.push({ points: run, closed: false });
+      run = [];
+    };
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1]!, b = points[i]!;
+      if (a[0] === b[0] && a[1] === b[1]) continue;
+      const key = segmentKey(a, b);
+      if (seen.has(key)) {
+        removed++;
+        duplicateInPath = true;
+        flush();
+      } else {
+        seen.add(key);
+        if (!run.length) run = [a];
+        run.push(b);
+      }
+    }
+    if (!duplicateInPath && path.closed && run.length > 1) {
+      output.push({ points: run.slice(0, -1), closed: true });
+      run = [];
+    }
+    flush();
+  }
+  return { polylines: output, removed };
 }
 
 export function countDuplicateSegments(polys: Polyline[]): number {
   const seen = new Set<string>();
-  let dup = 0;
-  const k = (p: Pt) => `${Math.round(p[0] * 2)},${Math.round(p[1] * 2)}`;
-  for (const pl of polys) {
-    const pts = pl.closed ? [...pl.points, pl.points[0]!] : pl.points;
-    for (let i = 1; i < pts.length; i++) {
-      const a = k(pts[i - 1]!), b = k(pts[i]!);
-      if (a === b) continue;
-      const key = a < b ? `${a}|${b}` : `${b}|${a}`;
-      if (seen.has(key)) dup++; else seen.add(key);
+  let duplicates = 0;
+  for (const path of polys) {
+    const points = path.closed ? [...path.points, path.points[0]!] : path.points;
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1]!, b = points[i]!;
+      if (a[0] === b[0] && a[1] === b[1]) continue;
+      const key = segmentKey(a, b);
+      if (seen.has(key)) duplicates++; else seen.add(key);
     }
   }
-  return dup;
+  return duplicates;
 }
 
 export const NODE_WARN = 5000;
 
 export async function vectorize(img: ImageData, o: VectorOptions): Promise<VectorResult> {
   // Loaded lazily: the package uses extensionless ESM imports that break server rendering.
-  const { Bitmap, traceBitmap, getPaths } = await import("@cadit-app/potrace-ts");
+  const { Bitmap, traceBitmap, getSVG } = await import("@cadit-app/potrace-ts");
   const { width, height, data } = img;
   const n = width * height;
   const lum = luminanceArray(data, n);
-  const t = o.autoThreshold ? otsu(lum) : o.threshold;
+  const threshold = o.autoThreshold ? otsu(lum) : o.threshold;
   let dark = 0;
-  for (const v of lum) if (v <= t) dark++;
-  const inverted = o.invert === "on" ? true : o.invert === "off" ? false : dark > n / 2;
-  const bmp = new Bitmap(width, height);
+  for (const value of lum) if (value <= threshold) dark++;
+  const inverted = o.lineColor === "light" ? true : o.lineColor === "dark" ? false : dark > n / 2;
+
+  const binary = new Uint8Array(n);
   for (let i = 0; i < n; i++) {
-    const isDark = lum[i]! <= t;
-    bmp.data[i] = (inverted ? !isDark : isDark) ? 1 : 0;
+    binary[i] = (inverted ? lum[i]! > threshold : lum[i]! <= threshold) ? 1 : 0;
   }
-  const paths = traceBitmap(bmp, { turdsize: o.turdsize, opttolerance: o.opttolerance, optcurve: true });
-  const segs = getPaths(paths);
+  const despeckled = removeSpecks(binary, width, height, o.turdsize);
+  const skeleton = zhangSuenThinning(despeckled, width, height);
 
-  let polylines: Polyline[] = segs.map((path) => {
-    const pts: Pt[] = [];
-    let cur: Pt | null = null;
-    for (const s of path) {
-      if (s.type === "POINT") { cur = [s.x, s.y]; pts.push(cur); }
-      else if (cur) {
-        const p0 = cur, p1: Pt = [s.x1, s.y1], p2: Pt = [s.x2, s.y2], p3: Pt = [s.x, s.y];
-        const steps = Math.max(4, Math.min(24, Math.ceil(Math.hypot(p3[0] - p0[0], p3[1] - p0[1]) / 3)));
-        for (let i = 1; i <= steps; i++) pts.push(cubic(p0, p1, p2, p3, i / steps));
-        cur = p3;
-      }
-    }
-    const f = pts[0], l = pts[pts.length - 1];
-    if (f && l && pts.length > 1 && Math.hypot(f[0] - l[0], f[1] - l[1]) < 1e-6) pts.pop();
-    return { points: pts, closed: true };
-  }).filter((p) => p.points.length > 1);
+  // Run Potrace on the skeleton with the requested options as part of the pipeline.
+  // Its contours still outline strokes, so final laser geometry comes from the skeleton graph below.
+  const bitmap = new Bitmap(width, height);
+  bitmap.data.set(skeleton);
+  const traced = traceBitmap(bitmap, { turdsize: o.turdsize, opttolerance: o.opttolerance, optcurve: true });
+  getSVG(traced, 1);
 
-  let nodeCount = polylines.reduce((a, p) => a + p.points.length, 0);
+  let polylines = skeletonToPolylines(skeleton, width, height);
   let simplified = false;
-  if (nodeCount > 2000) {
-    const eps = nodeCount > 20000 ? 0.75 : 0.35;
-    polylines = polylines.map((p) => ({ ...p, points: douglasPeucker(p.points, eps) }))
-      .filter((p) => p.points.length > 1);
-    nodeCount = polylines.reduce((a, p) => a + p.points.length, 0);
+  if (o.opttolerance > 0) {
+    const epsilon = o.opttolerance * 2;
+    polylines = polylines.map((path) => {
+      if (!path.closed) return { ...path, points: douglasPeucker(path.points, epsilon) };
+      const points = douglasPeucker([...path.points, path.points[0]!], epsilon);
+      return { ...path, points: points.slice(0, -1) };
+    }).filter((path) => path.points.length > 1);
     simplified = true;
   }
 
-  const duplicates = countDuplicateSegments(polylines);
-  const warnings: string[] = [];
-  if (colorfulness(data, n) > 0.15)
-    warnings.push("This image has a lot of grey or color. Results may be poor — try a cleaner black-and-white screenshot or adjust the threshold.");
-  if (nodeCount > NODE_WARN)
-    warnings.push(`${nodeCount.toLocaleString()} nodes — this may be heavy for some GRBL controllers.`);
-  if (duplicates > 0)
-    warnings.push(`${duplicates} duplicate edge segment${duplicates === 1 ? "" : "s"} detected. Each wall is traced as two outlines (inner + outer); the laser will cut both.`);
+  let nodeCount = polylines.reduce((sum, path) => sum + path.points.length, 0);
+  if (nodeCount > 20000) {
+    polylines = polylines.map((path) => ({ ...path, points: douglasPeucker(path.points, 0.75) }))
+      .filter((path) => path.points.length > 1);
+    simplified = true;
+  }
 
-  const f = (v: number) => +v.toFixed(2);
-  const d = polylines.map((p) => "M" + p.points.map((q) => `${f(q[0])} ${f(q[1])}`).join(" L") + (p.closed ? " Z" : "")).join(" ");
+  const deduplicated = deduplicateSegments(polylines);
+  polylines = deduplicated.polylines;
+  nodeCount = polylines.reduce((sum, path) => sum + path.points.length, 0);
+
+  const warnings: string[] = [];
+  if (colorfulness(data, n) > 0.15) warnings.push("Results may be poor; threshold first.");
+  if (nodeCount > NODE_WARN) warnings.push("This file may be heavy for some GRBL controllers.");
+
+  const f = (value: number) => +value.toFixed(2);
+  const paths = polylines.map((path) => {
+    const d = "M" + path.points.map((point) => `${f(point[0])} ${f(point[1])}`).join(" L") + (path.closed ? " Z" : "");
+    return `<path d="${d}" fill="none" stroke="#000" stroke-width="0.1" stroke-linecap="round" stroke-linejoin="round"/>`;
+  }).join("");
   // 1 px = 0.2645833 mm (96 DPI)
   const mmW = f(width * 0.2645833), mmH = f(height * 0.2645833);
-  const svg = `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${mmW}mm" height="${mmH}mm" viewBox="0 0 ${width} ${height}"><path d="${d}" fill="none" stroke="#000000" stroke-width="0.04" vector-effect="non-scaling-stroke"/></svg>`;
+  const svg = `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${mmW}mm" height="${mmH}mm" viewBox="0 0 ${width} ${height}">${paths}</svg>`;
 
-  return { svg, polylines, width, height, nodeCount, usedThreshold: t, inverted, duplicates, simplified, warnings };
+  return {
+    svg,
+    polylines,
+    width,
+    height,
+    nodeCount,
+    usedThreshold: threshold,
+    inverted,
+    duplicatesRemoved: deduplicated.removed,
+    simplified,
+    warnings,
+  };
+}
+
+export function toAutoCadR12(dxf: string): string {
+  return dxf.replace(/(\$ACADVER[\r\n]+1[\r\n]+)AC\d{4}/, "$1AC1009");
 }
 
 export async function toDxf(r: VectorResult): Promise<string> {
   const mod = await import("dxf-writer");
   const Drawing = (mod as unknown as { default: new () => DxfDrawing }).default ?? (mod as unknown as new () => DxfDrawing);
-  const d = new Drawing();
-  d.setUnits("Millimeters");
-  const s = 0.2645833;
-  for (const p of r.polylines) {
+  const drawing = new Drawing();
+  drawing.setUnits("Millimeters");
+  const scale = 0.2645833;
+  for (const path of r.polylines) {
     // DXF Y axis points up; flip.
-    d.drawPolyline(p.points.map((q) => [q[0] * s, (r.height - q[1]) * s]), p.closed);
+    drawing.drawPolyline(path.points.map((point) => [point[0] * scale, (r.height - point[1]) * scale]), path.closed);
   }
-  d.generateAutocadExtras();
-  return d.toDxfString();
+  drawing.generateAutocadExtras();
+  return toAutoCadR12(drawing.toDxfString());
 }
 
 interface DxfDrawing {
-  setUnits(u: string): void;
-  drawPolyline(pts: number[][], closed?: boolean): void;
+  setUnits(units: string): void;
+  drawPolyline(points: number[][], closed?: boolean): void;
   generateAutocadExtras(): void;
   toDxfString(): string;
 }
