@@ -4,6 +4,7 @@ import {
   deduplicateSegments,
   douglasPeucker,
   otsu,
+  removeSpecks,
   toAutoCadR12,
   toDxf,
   vectorize,
@@ -72,6 +73,27 @@ describe("vectorize helpers", () => {
       expect(rows).toBe(1);
     }
   });
+
+  it("removes dots smaller than the chosen speck size but keeps larger strokes", () => {
+    const pixels = new Uint8Array(100);
+    pixels[11] = 1;
+    pixels[55] = 1;
+    pixels[56] = 1;
+    const cleaned = removeSpecks(pixels, 10, 10, 2);
+    expect(cleaned[11]).toBe(0);
+    expect(cleaned[55]).toBe(1);
+    expect(cleaned[56]).toBe(1);
+    expect(removeSpecks(pixels, 10, 10, 0)[11]).toBe(1);
+  });
+
+  it("thins walls touching the image edge instead of retaining a thick border", () => {
+    const pixels = new Uint8Array(30 * 20);
+    for (let y = 0; y < 5; y++) {
+      for (let x = 0; x < 30; x++) pixels[y * 30 + x] = 1;
+    }
+    const skeleton = zhangSuenThinning(pixels, 30, 20);
+    expect(Array.from({ length: 20 }, (_, y) => skeleton[y * 30 + 15] ?? 0).reduce((a, b) => a + b, 0)).toBe(1);
+  });
 });
 
 describe("single-line vector output", () => {
@@ -114,8 +136,38 @@ describe("single-line vector output", () => {
       opttolerance: 0.2,
     });
     expect(result.polylines).toHaveLength(1);
-    expect(result.polylines[0]?.closed).toBe(true);
+    expect(result.polylines[0]?.closed).toBe(false);
+    const points = result.polylines[0]?.points ?? [];
+    expect(points[0]).toEqual(points.at(-1));
+    expect(result.svg).not.toContain(" Z");
     expect(result.svg.match(/<path /g)).toHaveLength(1);
+  });
+
+  it("automatically detects light lines on a dark background", async () => {
+    const image = imageFromRects(80, 60, [[10, 28, 70, 32]]);
+    for (let i = 0; i < image.data.length; i += 4) {
+      const value = 255 - (image.data[i] ?? 0);
+      image.data[i] = value;
+      image.data[i + 1] = value;
+      image.data[i + 2] = value;
+    }
+    const result = await vectorize(image, { autoThreshold: true, threshold: 128, lineColor: "auto", turdsize: 2, opttolerance: 0.2 });
+    expect(result.inverted).toBe(true);
+    expect(result.polylines).toHaveLength(1);
+    expect(result.polylines[0]?.closed).toBe(false);
+  });
+
+  it("applies the manual threshold to gray source lines", async () => {
+    const image = imageFromRects(80, 60, [[10, 28, 70, 32]]);
+    for (let i = 0; i < image.data.length; i += 4) {
+      if (image.data[i] !== 0) continue;
+      image.data[i] = 180;
+      image.data[i + 1] = 180;
+      image.data[i + 2] = 180;
+    }
+    const options = { autoThreshold: false, threshold: 128, lineColor: "dark" as const, turdsize: 2, opttolerance: 0.2 };
+    expect((await vectorize(image, options)).polylines).toHaveLength(0);
+    expect((await vectorize(image, { ...options, threshold: 200 })).polylines).toHaveLength(1);
   });
 
   it("exports DXF with an AutoCAD R12 version marker", async () => {
@@ -134,7 +186,8 @@ describe("single-line vector output", () => {
     const dxf = await toDxf(result);
     expect(dxf).toMatch(/\$ACADVER[\r\n]+1[\r\n]+AC1009/);
     expect(dxf).not.toContain("AC1021");
-    expect(dxf).toContain("LWPOLYLINE");
+    expect(dxf).toContain("\nLINE\n");
+    expect(dxf).not.toContain("LWPOLYLINE");
     expect(toAutoCadR12("$ACADVER\n1\nAC1021")).toBe("$ACADVER\n1\nAC1009");
   });
 });

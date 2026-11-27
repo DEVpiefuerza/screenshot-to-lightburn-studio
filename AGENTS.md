@@ -31,3 +31,5 @@ use the editor.
 
 ## Project rules
 - Tracing/export logic lives in src/lib/vectorize.ts and runs fully in the browser; import `@cadit-app/potrace-ts` and `dxf-writer` dynamically only, because their ESM breaks SSR.
+- Final laser geometry must come from the thinned pixel graph, not Potrace contours, because even skeleton contours produce double outlines.
+- Export DXF geometry as LINE entities with the R12 version marker; modern lightweight polylines are not R12-compatible.

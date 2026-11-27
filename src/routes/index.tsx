@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Download, Loader2, Upload, AlertTriangle, ImageIcon } from "lucide-react";
 import { downloadText, makeSampleFloorPlan, toDxf, vectorize, type LineColor, type VectorResult } from "@/lib/vectorize";
 
@@ -28,7 +28,8 @@ function loadImageData(src: string): Promise<ImageData> {
     img.onload = () => {
       const c = document.createElement("canvas");
       c.width = img.naturalWidth; c.height = img.naturalHeight;
-      const g = c.getContext("2d")!;
+      const g = c.getContext("2d");
+      if (!g) { rej(new Error("Could not read that image.")); return; }
       g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
       g.drawImage(img, 0, 0);
       res(g.getImageData(0, 0, c.width, c.height));
@@ -126,14 +127,18 @@ function Index() {
             </Control>
             <Control
               label="Line color"
-              value={result && lineColor === "auto" ? (result.inverted ? "detected: light on dark" : "detected: dark on light") : undefined}
+              value={result && lineColor === "auto" ? (result.inverted ? "light on dark" : "dark on light") : ""}
             >
-              <ToggleGroup type="single" variant="outline" size="sm" value={lineColor} onValueChange={(v) => v && setLineColor(v as LineColor)} className="w-full">
-                <ToggleGroupItem value="auto" className="flex-1 font-mono text-xs">Auto-detect</ToggleGroupItem>
-                <ToggleGroupItem value="dark" className="flex-1 font-mono text-xs">Dark lines</ToggleGroupItem>
-                <ToggleGroupItem value="light" className="flex-1 font-mono text-xs">Light lines</ToggleGroupItem>
-              </ToggleGroup>
-              <p className="text-xs text-muted-foreground">Dark lines on light, or light lines on dark.</p>
+              <Select value={lineColor} onValueChange={(value) => {
+                if (value === "auto" || value === "dark" || value === "light") setLineColor(value);
+              }}>
+                <SelectTrigger aria-label="Line color" className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="auto">Auto-detect</SelectItem>
+                  <SelectItem value="dark">Dark lines on light</SelectItem>
+                  <SelectItem value="light">Light lines on dark</SelectItem>
+                </SelectContent>
+              </Select>
             </Control>
             <Control label="Remove specks" value={String(turdsize)} helper="Ignores tiny dots and noise smaller than this size.">
               <Slider min={0} max={20} step={1} value={[turdsize]} onValueChange={(v) => setTurdsize(v[0] ?? 2)} />

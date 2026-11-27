@@ -26,10 +26,10 @@ export interface VectorResult {
 export function luminanceArray(data: Uint8ClampedArray, n: number): Uint8Array {
   const out = new Uint8Array(n);
   for (let i = 0; i < n; i++) {
-    const a = data[i * 4 + 3]! / 255;
-    const r = 255 + (data[i * 4]! - 255) * a;
-    const g = 255 + (data[i * 4 + 1]! - 255) * a;
-    const b = 255 + (data[i * 4 + 2]! - 255) * a;
+    const a = (data[i * 4 + 3] ?? 255) / 255;
+    const r = 255 + ((data[i * 4] ?? 255) - 255) * a;
+    const g = 255 + ((data[i * 4 + 1] ?? 255) - 255) * a;
+    const b = 255 + ((data[i * 4 + 2] ?? 255) - 255) * a;
     out[i] = Math.round(0.2126 * r + 0.7152 * g + 0.0722 * b);
   }
   return out;
@@ -37,17 +37,17 @@ export function luminanceArray(data: Uint8ClampedArray, n: number): Uint8Array {
 
 export function otsu(lum: Uint8Array): number {
   const hist = new Array<number>(256).fill(0);
-  for (const v of lum) hist[v]!++;
+  for (const v of lum) hist[v] = (hist[v] ?? 0) + 1;
   const total = lum.length;
   let sum = 0;
-  for (let i = 0; i < 256; i++) sum += i * hist[i]!;
+  for (let i = 0; i < 256; i++) sum += i * (hist[i] ?? 0);
   let sumB = 0, wB = 0, best = 0, t = 128;
   for (let i = 0; i < 256; i++) {
-    wB += hist[i]!;
+    wB += (hist[i] ?? 0);
     if (!wB) continue;
     const wF = total - wB;
     if (!wF) break;
-    sumB += i * hist[i]!;
+    sumB += i * (hist[i] ?? 0);
     const mB = sumB / wB, mF = (sum - sumB) / wF;
     const between = wB * wF * (mB - mF) ** 2;
     if (between > best) { best = between; t = i; }
@@ -59,7 +59,7 @@ export function otsu(lum: Uint8Array): number {
 export function colorfulness(data: Uint8ClampedArray, n: number): number {
   let odd = 0;
   for (let i = 0; i < n; i++) {
-    const r = data[i * 4]!, g = data[i * 4 + 1]!, b = data[i * 4 + 2]!;
+    const r = (data[i * 4] ?? 255), g = (data[i * 4 + 1] ?? 255), b = (data[i * 4 + 2] ?? 255);
     const sat = Math.max(r, g, b) - Math.min(r, g, b);
     const l = (r + g + b) / 3;
     if (sat > 40 || (l > 60 && l < 195)) odd++;
@@ -80,10 +80,16 @@ export function douglasPeucker(pts: Pt[], eps: number): Pt[] {
   keep[0] = keep[pts.length - 1] = 1;
   const stack: [number, number][] = [[0, pts.length - 1]];
   while (stack.length) {
-    const [s, e] = stack.pop()!;
+    const range = stack.pop();
+    if (!range) break;
+    const [s, e] = range;
+    const first = pts[s], last = pts[e];
+    if (!first || !last) continue;
     let max = 0, idx = -1;
     for (let i = s + 1; i < e; i++) {
-      const d = perpDist(pts[i]!, pts[s]!, pts[e]!);
+      const point = pts[i];
+      if (!point) continue;
+      const d = perpDist(point, first, last);
       if (d > max) { max = d; idx = i; }
     }
     if (idx >= 0 && max > eps) { keep[idx] = 1; stack.push([s, idx], [idx, e]); }
@@ -102,7 +108,8 @@ export function removeSpecks(input: Uint8Array, width: number, height: number, m
     const component: number[] = [];
     visited[start] = 1;
     while (stack.length) {
-      const index = stack.pop()!;
+      const index = stack.pop();
+      if (index === undefined) break;
       component.push(index);
       const x = index % width, y = Math.floor(index / width);
       for (let dy = -1; dy <= 1; dy++) {
@@ -127,7 +134,13 @@ export function removeSpecks(input: Uint8Array, width: number, height: number, m
 
 /** Zhang–Suen thinning: reduces every foreground region to a one-pixel centerline. */
 export function zhangSuenThinning(input: Uint8Array, width: number, height: number): Uint8Array {
-  const pixels = input.slice();
+  const originalWidth = width, originalHeight = height;
+  width += 2;
+  height += 2;
+  const pixels = new Uint8Array(width * height);
+  for (let y = 0; y < originalHeight; y++) {
+    pixels.set(input.subarray(y * originalWidth, (y + 1) * originalWidth), (y + 1) * width + 1);
+  }
   let changed = true;
   while (changed) {
     changed = false;
@@ -137,14 +150,14 @@ export function zhangSuenThinning(input: Uint8Array, width: number, height: numb
         for (let x = 1; x < width - 1; x++) {
           const i = y * width + x;
           if (!pixels[i]) continue;
-          const p2 = pixels[i - width]!;
-          const p3 = pixels[i - width + 1]!;
-          const p4 = pixels[i + 1]!;
-          const p5 = pixels[i + width + 1]!;
-          const p6 = pixels[i + width]!;
-          const p7 = pixels[i + width - 1]!;
-          const p8 = pixels[i - 1]!;
-          const p9 = pixels[i - width - 1]!;
+          const p2 = (pixels[i - width] ?? 0);
+          const p3 = (pixels[i - width + 1] ?? 0);
+          const p4 = (pixels[i + 1] ?? 0);
+          const p5 = (pixels[i + width + 1] ?? 0);
+          const p6 = (pixels[i + width] ?? 0);
+          const p7 = (pixels[i + width - 1] ?? 0);
+          const p8 = (pixels[i - 1] ?? 0);
+          const p9 = (pixels[i - width - 1] ?? 0);
           const sequence = [p2, p3, p4, p5, p6, p7, p8, p9, p2];
           let transitions = 0;
           for (let n = 0; n < 8; n++) {
@@ -164,7 +177,11 @@ export function zhangSuenThinning(input: Uint8Array, width: number, height: numb
       }
     }
   }
-  return pixels;
+  const output = new Uint8Array(originalWidth * originalHeight);
+  for (let y = 0; y < originalHeight; y++) {
+    output.set(pixels.subarray((y + 1) * width + 1, (y + 1) * width + 1 + originalWidth), y * originalWidth);
+  }
+  return output;
 }
 
 function skeletonNeighbors(index: number, pixels: Uint8Array, width: number, height: number): number[] {
@@ -250,7 +267,9 @@ export function deduplicateSegments(polys: Polyline[]): { polylines: Polyline[];
   const output: Polyline[] = [];
   let removed = 0;
   for (const path of polys) {
-    const points = path.closed ? [...path.points, path.points[0]!] : path.points;
+    const first = path.points[0];
+    if (!first) continue;
+    const points = path.closed ? [...path.points, first] : path.points;
     let duplicateInPath = false;
     let run: Pt[] = [];
     const flush = () => {
@@ -258,7 +277,8 @@ export function deduplicateSegments(polys: Polyline[]): { polylines: Polyline[];
       run = [];
     };
     for (let i = 1; i < points.length; i++) {
-      const a = points[i - 1]!, b = points[i]!;
+      const a = points[i - 1], b = points[i];
+      if (!a || !b) continue;
       if (a[0] === b[0] && a[1] === b[1]) continue;
       const key = segmentKey(a, b);
       if (seen.has(key)) {
@@ -284,9 +304,12 @@ export function countDuplicateSegments(polys: Polyline[]): number {
   const seen = new Set<string>();
   let duplicates = 0;
   for (const path of polys) {
-    const points = path.closed ? [...path.points, path.points[0]!] : path.points;
+    const first = path.points[0];
+    if (!first) continue;
+    const points = path.closed ? [...path.points, first] : path.points;
     for (let i = 1; i < points.length; i++) {
-      const a = points[i - 1]!, b = points[i]!;
+      const a = points[i - 1], b = points[i];
+      if (!a || !b) continue;
       if (a[0] === b[0] && a[1] === b[1]) continue;
       const key = segmentKey(a, b);
       if (seen.has(key)) duplicates++; else seen.add(key);
@@ -310,7 +333,7 @@ export async function vectorize(img: ImageData, o: VectorOptions): Promise<Vecto
 
   const binary = new Uint8Array(n);
   for (let i = 0; i < n; i++) {
-    binary[i] = (inverted ? lum[i]! > threshold : lum[i]! <= threshold) ? 1 : 0;
+    binary[i] = (inverted ? (lum[i] ?? 255) > threshold : (lum[i] ?? 255) <= threshold) ? 1 : 0;
   }
   const despeckled = removeSpecks(binary, width, height, o.turdsize);
   const skeleton = zhangSuenThinning(despeckled, width, height);
@@ -328,7 +351,9 @@ export async function vectorize(img: ImageData, o: VectorOptions): Promise<Vecto
     const epsilon = o.opttolerance * 2;
     polylines = polylines.map((path) => {
       if (!path.closed) return { ...path, points: douglasPeucker(path.points, epsilon) };
-      const points = douglasPeucker([...path.points, path.points[0]!], epsilon);
+      const first = path.points[0];
+      if (!first) return path;
+      const points = douglasPeucker([...path.points, first], epsilon);
       return { ...path, points: points.slice(0, -1) };
     }).filter((path) => path.points.length > 1);
     simplified = true;
@@ -342,7 +367,10 @@ export async function vectorize(img: ImageData, o: VectorOptions): Promise<Vecto
   }
 
   const deduplicated = deduplicateSegments(polylines);
-  polylines = deduplicated.polylines;
+  polylines = deduplicated.polylines.map((path) => {
+    const first = path.points[0];
+    return path.closed && first ? { points: [...path.points, first], closed: false } : path;
+  });
   nodeCount = polylines.reduce((sum, path) => sum + path.points.length, 0);
 
   const warnings: string[] = [];
@@ -384,7 +412,14 @@ export async function toDxf(r: VectorResult): Promise<string> {
   const scale = 0.2645833;
   for (const path of r.polylines) {
     // DXF Y axis points up; flip.
-    drawing.drawPolyline(path.points.map((point) => [point[0] * scale, (r.height - point[1]) * scale]), path.closed);
+    const first = path.points[0];
+    if (!first) continue;
+    const points = path.closed ? [...path.points, first] : path.points;
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1], b = points[i];
+      if (!a || !b) continue;
+      drawing.drawLine(a[0] * scale, (r.height - a[1]) * scale, b[0] * scale, (r.height - b[1]) * scale);
+    }
   }
   drawing.generateAutocadExtras();
   return toAutoCadR12(drawing.toDxfString());
@@ -392,7 +427,7 @@ export async function toDxf(r: VectorResult): Promise<string> {
 
 interface DxfDrawing {
   setUnits(units: string): void;
-  drawPolyline(points: number[][], closed?: boolean): void;
+  drawLine(x1: number, y1: number, x2: number, y2: number): void;
   generateAutocadExtras(): void;
   toDxfString(): string;
 }
@@ -409,7 +444,8 @@ export function downloadText(text: string, filename: string, type: string) {
 export function makeSampleFloorPlan(): string {
   const c = document.createElement("canvas");
   c.width = 800; c.height = 560;
-  const g = c.getContext("2d")!;
+  const g = c.getContext("2d");
+  if (!g) throw new Error("Could not create the sample drawing.");
   g.fillStyle = "#fff"; g.fillRect(0, 0, 800, 560);
   g.strokeStyle = "#000"; g.lineWidth = 8; g.lineCap = "square";
   g.strokeRect(40, 40, 720, 480);
